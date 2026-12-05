@@ -8,6 +8,11 @@ on:
       GARMIN_ACTIVITIES_FETCH_LIMIT:
         type: string
         default: '10'
+
+concurrency:
+  group: garmin-to-notion-sync
+  cancel-in-progress: false
+
 env:
   TZ: 'America/Toronto'
 
@@ -26,6 +31,7 @@ jobs:
       - name: Run script
         env:
           GARMIN_AUTH_TOKEN: ${{ secrets.GARMIN_AUTH_TOKEN }}
+          GARMIN_TOKENSTORE_PATH: ${{ runner.temp }}/garmin-tokens
           NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
           NOTION_DB_ID: ${{ secrets.NOTION_DB_ID }}
           NOTION_PR_DB_ID: ${{ secrets.NOTION_PR_DB_ID }}
@@ -40,3 +46,21 @@ jobs:
           uv run python -m src.workflows.daily-steps
           uv run python -m src.workflows.sleep-data
           uv run python -m src.workflows.body-composition
+
+      - name: Save refreshed Garmin token
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GH_SECRETS_WRITE_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          GARMIN_TOKENSTORE_PATH: ${{ runner.temp }}/garmin-tokens
+        run: |
+          token_file="$GARMIN_TOKENSTORE_PATH/garmin_tokens.json"
+          if [ ! -s "$token_file" ]; then
+            echo "No Garmin token file found; skipping secret update."
+            exit 0
+          fi
+          if [ -z "$GH_TOKEN" ]; then
+            echo "GH_SECRETS_WRITE_TOKEN is not configured; cannot persist refreshed token."
+            exit 1
+          fi
+          gh secret set GARMIN_AUTH_TOKEN --repo "$GH_REPO" < "$token_file"
