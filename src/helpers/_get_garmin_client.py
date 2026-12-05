@@ -1,5 +1,6 @@
 import os
 from dataclasses import dataclass
+from pathlib import Path
 
 from dotenv import load_dotenv
 from garminconnect import Garmin
@@ -25,26 +26,34 @@ def get_garmin_client() -> tuple[Garmin, GarminConfiguration]:
 
 def _get_garmin_client() -> Garmin:
     garmin_auth_token = os.getenv("GARMIN_AUTH_TOKEN")
+    tokenstore = os.getenv("GARMIN_TOKENSTORE_PATH")
 
-    if not garmin_auth_token:
+    if not tokenstore and not garmin_auth_token:
         raise ValueError(
             "GARMIN_AUTH_TOKEN is required. "
             "See README_AUTH_SETUP.md for instructions on generating a token."
         )
 
-    # GARMIN_AUTH_TOKEN is passed as an inline JSON string (>512 chars), so the
-    # library treats it as token data rather than a file path. This means the
-    # access token is refreshed in memory on each run via diauth.garmin.com
-    # (standard OAuth2 refresh — separate from the SSO endpoints that are
-    # rate-limited), but the refreshed token is never written back anywhere.
-    #
-    # This is safe as long as Garmin issues non-rotating refresh tokens, which
-    # is currently the case. If that ever changes and runs start failing with
-    # 401s, we might need to add a workflow step that writes the updated token
-    # back to the GARMIN_AUTH_TOKEN secret after each run via `gh secret set`,
-    # or otherwise persist the token across runs.
     garmin_client = Garmin()
-    garmin_client.login(tokenstore=garmin_auth_token)
+
+    if tokenstore:
+        token_file = Path(tokenstore) / "garmin_tokens.json"
+        if token_file.is_file():
+            # Loading from a file lets garminconnect write refreshed tokens back
+            # to the token store as they rotate during login or API requests.
+            garmin_client.login(tokenstore=tokenstore)
+        else:
+            if not garmin_auth_token:
+                raise ValueError(
+                    "GARMIN_AUTH_TOKEN is required to initialize the token store."
+                )
+            # Seed the persistent store from the repository secret on the first
+            # run. The refreshed token is then captured from the client.
+            garmin_client.login(tokenstore=garmin_auth_token)
+            garmin_client.client.dump(tokenstore)
+    else:
+        # Keep local runs compatible with the existing inline-token setup.
+        garmin_client.login(tokenstore=garmin_auth_token)
 
     return garmin_client
 
